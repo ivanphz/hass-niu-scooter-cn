@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from asyncio import CancelledError, Lock, gather, shield
 from datetime import datetime, timedelta
 import logging
 import time
@@ -80,6 +81,7 @@ class NiuDataCoordinator(DataUpdateCoordinator):
 
         self._base_interval = interval
         self._fail_streak = 0
+        self._api_lock = Lock()
 
         proxy = get_conf(config_entry, CONF_PROXY, DEFAULT_PROXY) or None
         self.api = NiuAPI(
@@ -146,6 +148,10 @@ class NiuDataCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Update data from NIU API."""
+        async with self._api_lock:
+            return await self._async_fetch_data()
+
+    async def _async_fetch_data(self) -> dict[str, Any]:
         try:
             await self._ensure_session()
             ok_count = await self._fetch_all()
@@ -171,6 +177,48 @@ class NiuDataCoordinator(DataUpdateCoordinator):
             "overall": self._data_moto_info,
             "track": self._data_track_info,
         }
+
+    async def async_set_ignition(self, sn: str, ignition: bool) -> None:
+        """Send an ACC command to the vehicle bound to the switch."""
+        await self._async_send_command(sn, "acc_on" if ignition else "acc_off")
+
+    async def async_open_cushion(self, sn: str) -> None:
+        """Send the one-shot cushion release command."""
+        await self._async_send_command(sn, "cushion_lock_on")
+
+    async def _async_send_command(self, sn: str, command: str) -> None:
+        """Serialize commands and verify the authenticated vehicle binding."""
+        async with self._api_lock:
+            try:
+                await self._ensure_session()
+                if self.sn != sn or self.token is None:
+                    raise NiuConnectionError("当前会话与实体绑定的车辆不一致")
+                await self.api.async_send_command(self.hass, sn, self.token, command)
+            except NiuAuthError:
+                self._invalidate_token()
+                raise
+
+    async def async_refresh_motor(self, sn: str) -> bool:
+        """Publish a fresh motor sample without resetting the full refresh schedule."""
+        async with self._api_lock:
+            if self.sn != sn or self.token is None:
+                return False
+
+            job = self.hass.async_add_executor_job(self.api.get_motor_info, sn, self.token)
+            try:
+                motor = await shield(job)
+            except CancelledError:
+                # The executor request keeps running. Hold the session lock until
+                # it finishes and discard its result for the cancelled confirmation.
+                await gather(job, return_exceptions=True)
+                raise
+
+            if not isinstance(motor.get("data"), dict):
+                raise NiuConnectionError("车辆索引响应结构异常")
+            self._data_moto = motor
+            self.data = {**self.data, "motor": motor}
+            self.async_update_listeners()
+            return True
 
     async def _ensure_session(self) -> None:
         """确保持有可用的 token 和车辆 SN。"""
@@ -259,7 +307,8 @@ class NiuDataCoordinator(DataUpdateCoordinator):
     def get_motor_data(self, field: str) -> Any:
         if not self._data_moto or "data" not in self._data_moto:
             return None
-        return self._data_moto["data"].get(field)
+        data = self._data_moto["data"]
+        return data.get(field) if isinstance(data, dict) else None
 
     def get_distance_data(self, field: str) -> Any:
         if not self._data_moto or "data" not in self._data_moto:

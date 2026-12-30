@@ -46,6 +46,7 @@ MOTOR_INDEX_API_URI = "/v5/scooter/motor_data/index_info"
 MOTOINFO_LIST_API_URI = "/v5/scooter/list"
 MOTOINFO_ALL_API_URI = "/motoinfo/overallTally"
 TRACK_LIST_API_URI = "/v5/track/list/v2"
+COMMAND_URI = "/v5/cmd/creat"
 
 APP_ID = "niu_ktdrr960"
 # 上游 marcelwestrahome 主线已升到 4.10.4，原 hasscc 版写死在 4.6.48
