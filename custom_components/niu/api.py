@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import requests
 
@@ -12,6 +12,7 @@ from .const import (
     APP_ID,
     APP_VERSION,
     DEFAULT_REGION,
+    COMMAND_URI,
     LOGIN_URI,
     MOTOINFO_ALL_API_URI,
     MOTOINFO_LIST_API_URI,
@@ -24,6 +25,9 @@ from .const import (
     mask_proxy,
     scrub_secrets,
 )
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,6 +43,10 @@ class NiuAuthError(Exception):
 
 class NiuConnectionError(Exception):
     """网络不可达，或服务端返回了非预期结果。"""
+
+
+class NiuRateLimitError(NiuConnectionError):
+    """服务端返回 HTTP 429。"""
 
 
 class NiuAPI:
@@ -158,6 +166,8 @@ class NiuAPI:
 
         if response.status_code in (401, 403):
             raise NiuAuthError(f"{url} 鉴权被拒 (HTTP {response.status_code})")
+        if response.status_code == 429:
+            raise NiuRateLimitError(f"{url} 返回 HTTP 429")
         if response.status_code != 200:
             raise NiuConnectionError(f"{url} 返回 HTTP {response.status_code}")
 
@@ -230,6 +240,22 @@ class NiuAPI:
             token=token,
             ua=self._ua_full,
             params={"sn": sn},
+        )
+
+    async def async_send_command(
+        self, hass: HomeAssistant, sn: str, token: str, command: str
+    ) -> None:
+        """Send a vehicle command using the existing authenticated session."""
+        await hass.async_add_executor_job(self._send_command, sn, token, command)
+
+    def _send_command(self, sn: str, token: str, command: str) -> None:
+        self._request(
+            "POST",
+            self.api_base_url + COMMAND_URI,
+            token=token,
+            ua=self._ua_full,
+            json={"sn": sn, "type": command},
+            allow_redirects=False,
         )
 
     def get_overall_info(self, sn: str, token: str) -> dict[str, Any]:

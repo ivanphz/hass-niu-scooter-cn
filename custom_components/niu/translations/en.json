@@ -85,5 +85,17 @@
         }
       }
     }
+  },
+  "entity": {
+    "button": {
+      "cushion_lock": {
+        "name": "Open seat compartment"
+      }
+    },
+    "switch": {
+      "ignition": {
+        "name": "Remote ignition"
+      }
+    }
   }
 }
